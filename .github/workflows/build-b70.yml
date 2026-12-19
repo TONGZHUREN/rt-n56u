@@ -55,7 +55,7 @@ on:
         type: string
         default: ''
   schedule:
-    - cron: '0 23 * * 5'   # 北京时间每周六 07:00
+    - cron: '17 23 * * 5'   # 北京时间每周六 07:17
   push:
     tags:
       - 'v*'
