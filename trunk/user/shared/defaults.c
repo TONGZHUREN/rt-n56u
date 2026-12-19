@@ -48,6 +48,16 @@ struct nvram_pair router_defaults[] = {
 	{ "lan_hwaddr", "" },			/* LAN interface MAC address */
 
 	/* LAN TCP/IP parameters */
+#if defined(BOARD_E1)
+	{ "lan_proto_x", "0" },			/* E1 纯 AP：管理 IP 固定，不向主路由要地址 */
+	{ "lan_dhcpd_x", "0" },			/* E1 纯 AP：本机不跑 DHCP 服务 */
+	{ "lan_ipaddr", "10.10.10.254" },	/* E1: 与主路由 10.10.10.1 同网段 */
+	{ "lan_netmask", "255.255.255.0" },	/* LAN netmask */
+	{ "lan_gateway", "10.10.10.1" },	/* E1: 主路由作网关 */
+	{ "lan_dns_x", "0" },			/* E1: 静态 DNS */
+	{ "lan_dns1", "10.10.10.1" },		/* LAN DNS1 */
+	{ "lan_dns2", "223.5.5.5" },		/* LAN DNS2 */
+#else
 	{ "lan_proto_x", "1" },			/* DHCP client [static|dhcp] in AP mode */
 	{ "lan_dhcpd_x", "0" },			/* DHCP server in AP mode */
 	{ "lan_ipaddr", DEF_LAN_ADDR },		/* LAN IP address */
@@ -56,6 +66,7 @@ struct nvram_pair router_defaults[] = {
 	{ "lan_dns_x", "1" },			/* LAN DNS [static|dhcp] */
 	{ "lan_dns1", "" },			/* LAN DNS1 */
 	{ "lan_dns2", "" },			/* LAN DNS2 */
+#endif
 	{ "lan_domain", "lan" },		/* LAN domain name */
 	{ "lan_stp", "1" },			/* LAN spanning tree protocol */
 
@@ -144,6 +155,8 @@ struct nvram_pair router_defaults[] = {
 	{ "http_username", SYS_USER_ROOT },	/* Username */
 #if defined(BOARD_B70)
 	{ "http_passwd", "" },			/* B70: 出厂空密码，后台 admin + 留空登录 */
+#elif defined(BOARD_E1)
+	{ "http_passwd", "1993" },		/* E1: 出厂后台密码 1993 */
 #else
 	{ "http_passwd", DEF_ROOT_PASSWORD },	/* Password */
 #endif
@@ -160,7 +173,11 @@ struct nvram_pair router_defaults[] = {
 #if BOARD_HAS_5G_RADIO
 	/* 5G Wireless parameters */
 	{ "wl_country_code", DEF_WLAN_5G_CC },		/* Country Code (default obtained from driver) */
-	{ "wl_ssid", DEF_WLAN_5G_SSID },		/* Service set ID (network name) */
+#if defined(BOARD_E1)
+	{ "wl_ssid", "14*105_5G" },		/* E1: 5G 名称 */
+#else
+	{ "wl_ssid", DEF_WLAN_5G_SSID },
+#endif		/* Service set ID (network name) */
 #if defined(BOARD_HAS_5G_11AX) && BOARD_HAS_5G_11AX
 	{ "wl_gmode", "5" },			/* A/N/AC/AX Mixed */
 #elif BOARD_HAS_5G_11AC
@@ -189,7 +206,11 @@ struct nvram_pair router_defaults[] = {
 	{ "wl_key_type", "0" } ,		/* WEP key format (HEX/ASCII)*/
 	{ "wl_mrate", "2" },			/* Mcast Rate */
 	{ "wl_crypto", "aes" },			/* WPA data encryption */
-	{ "wl_wpa_psk", DEF_WLAN_5G_PSK },			/* WPA pre-shared key */
+#if defined(BOARD_E1)
+	{ "wl_wpa_psk", "1478963250" },		/* E1: 5G 密码 */
+#else
+	{ "wl_wpa_psk", DEF_WLAN_5G_PSK },
+#endif			/* WPA pre-shared key */
 	{ "wl_wpa_gtk_rekey", "3600" },		/* GTK rotation interval */
 	{ "wl_radius_ipaddr", ""},		/* RADIUS server IP address */
 	{ "wl_radius_port", "1812" },		/* RADIUS server UDP port */
@@ -269,7 +290,11 @@ struct nvram_pair router_defaults[] = {
 #if BOARD_HAS_2G_RADIO
 	/* 2G Wireless parameters */
 	{ "rt_country_code", DEF_WLAN_2G_CC },
+#if defined(BOARD_E1)
+	{ "rt_ssid", "14*105" },		/* E1: 2.4G 名称 */
+#else
 	{ "rt_ssid", DEF_WLAN_2G_SSID },
+#endif
 #if defined(BOARD_HAS_2G_11AX) && BOARD_HAS_2G_11AX
 	{ "rt_gmode", "6" },			/* b/g/n/ax mixed */
 #else
@@ -299,7 +324,11 @@ struct nvram_pair router_defaults[] = {
 	{ "rt_APSDCapable", "0" },
 	{ "rt_auth_mode", "psk" },
 	{ "rt_crypto", "aes" },
+#if defined(BOARD_E1)
+	{ "rt_wpa_psk", "1478963250" },		/* E1: 2.4G 密码 */
+#else
 	{ "rt_wpa_psk", DEF_WLAN_2G_PSK },
+#endif
 	{ "rt_wpa_gtk_rekey", "3600" },
 	{ "rt_key", "1" },
 	{ "rt_key_type", "0" } ,
