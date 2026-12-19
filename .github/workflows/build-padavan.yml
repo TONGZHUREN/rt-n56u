@@ -1,0 +1,203 @@
+name: Build Padavan Firmware
+
+# 用法：Actions → Build Padavan Firmware → Run workflow
+# products 填模板 ID（trunk/configs/templates 下的文件名，不含 .config）
+# append_config 可写多行 CONFIG_xxx=y/n，会覆盖/追加到模板，无需改仓库
+
+on:
+  workflow_dispatch:
+    inputs:
+      products:
+        description: '模板 ID，逗号或空格分隔（PSG1218,E1,K2P）'
+        required: true
+        default: 'PSG1218,E1,K2P'
+      append_config:
+        description: '追加/覆盖的 CONFIG 行（可留空，多行）'
+        required: false
+        default: ''
+      suffix:
+        description: '产物文件名后缀（可留空，如 -pro）'
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  TOOLCHAIN_DIR: toolchain-mipsel/toolchain-3.4.x
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        name: 解析机型列表
+        run: |
+          raw="${{ inputs.products }}"
+          if [ -z "$raw" ]; then raw="PSG1218,E1,K2P"; fi
+          list=$(echo "$raw" | tr ',' ' ' | tr -s ' ')
+          json=$(printf '%s\n' $list | python3 -c 'import sys,json;print(json.dumps({"product":[l.strip() for l in sys.stdin if l.strip()]}))')
+          echo "matrix=$json" >> "$GITHUB_OUTPUT"
+          echo "本次构建：$json"
+
+  build:
+    needs: prepare
+    name: build-${{ matrix.product }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            unzip libtool-bin curl cmake gperf gawk flex bison nano xxd fakeroot kmod \
+            cpio git python3-docutils gettext automake autopoint texinfo build-essential \
+            help2man pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev \
+            libncurses5-dev libltdl-dev wget libc-dev-bin bc
+
+      - name: 缓存工具链
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TOOLCHAIN_DIR }}
+          key: padavan-toolchain-v1.1-mipsel-uclibc
+
+      - name: 准备工具链
+        run: |
+          cd toolchain-mipsel
+          sh dl_toolchain.sh
+          ls toolchain-3.4.x/bin | head
+
+      - name: 写入软件开关
+        env:
+          PRODUCT: ${{ matrix.product }}
+          APPEND: ${{ inputs.append_config }}
+        run: |
+          python3 - <<'PY'
+          import os
+          pid = os.environ["PRODUCT"]
+          tpl = f"trunk/configs/templates/{pid}.config"
+          if not os.path.exists(tpl):
+              raise SystemExit(f"模板不存在: {tpl}")
+          extra = [l.strip() for l in os.environ.get("APPEND", "").splitlines()]
+          extra = [l for l in extra if l.startswith("CONFIG_") and "=" in l]
+          text = open(tpl).read().splitlines()
+          for item in extra:
+              key = item.split("=", 1)[0]
+              for i, line in enumerate(text):
+                  if line.split("=", 1)[0] == key and not line.lstrip().startswith("#"):
+                      text[i] = item
+                      break
+              else:
+                  text.append(item)
+          open(tpl, "w").write("\n".join(text) + "\n")
+          print("=" * 60)
+          print("\n".join(l for l in text if l.startswith("CONFIG_") and "=" in l))
+          PY
+
+      - name: 编译
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          set -o pipefail
+          cd trunk
+          fakeroot ./build_firmware_modify "$PRODUCT" 2>&1 | tee "../build-${PRODUCT}.log" || {
+            LOG="../build-${PRODUCT}.log"
+            if grep -qi "zlib missing\|cannot find -lz" "$LOG"; then
+              echo "::warning::libz 没装进 stage，补装后重跑（增量，很快）"
+              make -C libs/libz install DESTDIR="" || true
+              fakeroot ./build_firmware_modify "$PRODUCT" 2>&1 | tee -a "$LOG"
+            else
+              exit 1
+            fi
+          }
+
+      - name: 检查体积并收集产物
+        env:
+          PRODUCT: ${{ matrix.product }}
+          SUFFIX: ${{ inputs.suffix }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, sys
+          pid = os.environ["PRODUCT"]
+          files = glob.glob("trunk/images/*.trx")
+          if not files:
+              sys.exit("没有生成 .trx，编译失败")
+          src = files[0]
+          size = os.path.getsize(src)
+          cfg_dir = f"trunk/configs/boards/{pid}"
+          kcfg = glob.glob(f"{cfg_dir}/kernel-3.4.x*.config")
+          limit = None
+          if kcfg:
+              k = open(kcfg[0]).read()
+              m = re.search(r"^CONFIG_RT2880_FLASH_(\d+)M=y", k, re.M)
+              s = re.search(r"^CONFIG_MTD_STORE_PART_SIZ=(0x[0-9a-fA-F]+)", k, re.M)
+              if m:
+                  store = int(s.group(1), 16) if s else 0x80000
+                  limit = int(m.group(1)) * 1024 * 1024 - 320 * 1024 - store - 64
+          print(f"{src}  {size} B = {size/1048576:.2f} MB")
+          if limit:
+              print(f"该机型 flash 可用上限约 {limit} B = {limit/1048576:.2f} MB，余量 {limit-size} B")
+              if size > limit:
+                  sys.exit("固件超过 flash 上限，刷入会失败，请裁剪软件")
+          elif size > 8 * 1024 * 1024:
+              print("!! 未读到固定 flash 容量（自动识别机型），请自行确认 ≤ 8MB")
+          os.makedirs("out", exist_ok=True)
+          dst = f"out/{pid}{os.environ.get('SUFFIX','')}.trx"
+          os.rename(src, dst)
+          open(f"out/{pid}{os.environ.get('SUFFIX','')}.config", "w").write(
+              open(f"trunk/configs/templates/{pid}.config").read())
+          print("输出:", dst)
+          PY
+          sha256sum out/* | tee out/sha256.txt
+          ls -l out
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: padavan-${{ matrix.product }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: 上传编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ matrix.product }}
+          path: build-${{ matrix.product }}.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 发布到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
