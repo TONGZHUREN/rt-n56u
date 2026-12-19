@@ -142,7 +142,11 @@ struct nvram_pair router_defaults[] = {
 
 	/* Web server parameters */
 	{ "http_username", SYS_USER_ROOT },	/* Username */
+#if defined(BOARD_B70)
+	{ "http_passwd", "" },			/* B70: 出厂空密码，后台 admin + 留空登录 */
+#else
 	{ "http_passwd", DEF_ROOT_PASSWORD },	/* Password */
+#endif
 	{ "http_access", "0" },			/* HTTP access (0: ALL, 1: LAN only, 2: LAN + Wireless MainAP) */
 	{ "http_proto", "0" },			/* HTTP proto (0: HTTP, 1: HTTPS, 2: Both) */
 	{ "http_lanport", "80" },		/* HTTP LAN port to listen on */
