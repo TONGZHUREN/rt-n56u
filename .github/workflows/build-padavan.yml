@@ -19,6 +19,8 @@ on:
         description: '产物文件名后缀（可留空，如 -pro）'
         required: false
         default: ''
+  schedule:
+    - cron: '0 23 * * 5'   # 北京时间每周六 07:00
   push:
     tags:
       - 'v*'
@@ -39,7 +41,7 @@ jobs:
         name: 解析机型列表
         run: |
           raw="${{ inputs.products }}"
-          if [ -z "$raw" ]; then raw="PSG1218,E1,K2P"; fi
+          if [ -z "$raw" ]; then raw="K2P"; fi   # 定时任务只编 K2P
           list=$(echo "$raw" | tr ',' ' ' | tr -s ' ')
           json=$(printf '%s\n' $list | python3 -c 'import sys,json;print(json.dumps({"product":[l.strip() for l in sys.stdin if l.strip()]}))')
           echo "matrix=$json" >> "$GITHUB_OUTPUT"
