@@ -117,6 +117,7 @@ jobs:
           EXTRA: ${{ inputs.extra_config }}
           TPL: ${{ env.TEMPLATE }}
         run: |
+          export BDATE=$(TZ=Asia/Shanghai date +%Y%m%d)
           python3 - <<'PY'
           import os
 
@@ -243,6 +244,7 @@ jobs:
         env:
           SUFFIX: ${{ inputs.suffix }}
         run: |
+          export BDATE=$(TZ=Asia/Shanghai date +%Y%m%d)
           python3 - <<'PY'
           import glob, os, re, sys
 
@@ -269,7 +271,9 @@ jobs:
               sys.exit("超限，刷不进去，请取消勾选几个软件重跑")
 
           os.makedirs("out", exist_ok=True)
-          suffix = os.environ.get("SUFFIX", "")
+          suffix = os.environ.get("SUFFIX", "").strip()
+          if not suffix:
+              suffix = "-" + os.environ.get("BDATE", "")
           dst = "out/B70%s.trx" % suffix
           os.rename(src, dst)
           open("out/B70%s.config" % suffix, "w").write(
