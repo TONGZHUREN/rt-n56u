@@ -54,6 +54,8 @@ on:
         description: '额外 CONFIG 行，一行一个（覆盖模板里的同名键，可留空）'
         type: string
         default: ''
+  schedule:
+    - cron: '0 23 * * 5'   # 北京时间每周六 07:00
   push:
     tags:
       - 'v*'
@@ -64,6 +66,7 @@ permissions:
 env:
   TOOLCHAIN_DIR: toolchain-mipsel/toolchain-3.4.x
   TEMPLATE: B70-SS
+  SCHED: ${{ github.event_name == 'schedule' }}
 
 jobs:
   build:
@@ -117,15 +120,20 @@ jobs:
           python3 - <<'PY'
           import os
 
-          def b(name, default="false"):
-              return str(os.environ.get(name, default)).strip().lower() in ("true", "1", "yes", "y")
+          sched = str(os.environ.get("SCHED", "")).strip().lower() == "true"
 
-          proxy = os.environ.get("PROXY", "none")
+          def b(name, default=False):
+              v = str(os.environ.get(name, "")).strip().lower()
+              if v == "":
+                  return default
+              return v in ("true", "1", "yes", "y")
+
+          proxy = os.environ.get("PROXY") or ("SS + Trojan + SmartDNS" if sched else "none")
           want_ss = proxy != "none"
           want_trojan = "Trojan" in proxy
           want_smartdns = "SmartDNS" in proxy
-          ssh = b("SSH"); ttyd = b("TTYD"); usb = b("USB"); smb = b("SMB")
-          dl = b("DL"); vpn = b("VPN"); ipv6 = b("IPV6")
+          ssh = b("SSH", sched); ttyd = b("TTYD", sched); usb = b("USB", False); smb = b("SMB", False)
+          dl = b("DL", False); vpn = b("VPN", False); ipv6 = b("IPV6", sched)
 
           yn = lambda v: "y" if v else "n"
           sets = {
