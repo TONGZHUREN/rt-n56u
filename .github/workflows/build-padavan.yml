@@ -19,8 +19,6 @@ on:
         description: '产物文件名后缀（可留空，如 -pro）'
         required: false
         default: ''
-  schedule:
-    - cron: '0 23 * * 5'   # 北京时间每周六 07:00
   push:
     tags:
       - 'v*'
@@ -41,7 +39,7 @@ jobs:
         name: 解析机型列表
         run: |
           raw="${{ inputs.products }}"
-          if [ -z "$raw" ]; then raw="K2P"; fi   # 定时任务只编 K2P
+          if [ -z "$raw" ]; then raw="PSG1218,E1,K2P"; fi
           list=$(echo "$raw" | tr ',' ' ' | tr -s ' ')
           json=$(printf '%s\n' $list | python3 -c 'import sys,json;print(json.dumps({"product":[l.strip() for l in sys.stdin if l.strip()]}))')
           echo "matrix=$json" >> "$GITHUB_OUTPUT"
@@ -180,19 +178,6 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: 发布到 Releases（定时任务）
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suffix == '-rel')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PRODUCT: ${{ matrix.product }}
-        run: |
-          TAG="auto-$(echo "$PRODUCT" | tr 'A-Z' 'a-z')-$(TZ=Asia/Shanghai date +%Y%m%d)"
-          TITLE="$PRODUCT 自动编译 $(TZ=Asia/Shanghai date +%Y-%m-%d)"
-          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" out/* -R "$GITHUB_REPOSITORY" --title "$TITLE" --notes "每周六 07:00（北京时间）定时自动编译。机型：$PRODUCT"
-          fi
       - name: 上传编译日志
         if: always()
         uses: actions/upload-artifact@v4
