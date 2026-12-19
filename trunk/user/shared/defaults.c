@@ -692,8 +692,8 @@ struct nvram_pair router_defaults[] = {
 
 	{ "fw_pt_pppoe", "0" },
 
-#if defined(BOARD_ROLE_REPEATER)
-	{ "sw_mode", "3" },
+#if defined(BOARD_PSG1218) || defined(BOARD_E1) || defined(BOARD_ROLE_REPEATER)
+	{ "sw_mode", "3" },	/* PSG1218: 出厂默认 AP 模式（纯 AP，插网线即用） */
 #else
 	{ "sw_mode", "1" },
 #endif
