@@ -1,0 +1,330 @@
+name: Build Padavan K2P
+
+# 斐讯 K2P（MT7621AT / 16M flash / 128M RAM / MT7615 5G + MT7603 2.4G / USB3.0）
+# 用法：Actions → Build Padavan K2P → Run workflow，勾选想要的软件即可。
+# 定时：每周六 07:00（北京时间）自动编译并发布到 Releases（tag 形如 auto-k2p-20261226）。
+# 基础模板用仓库自带 trunk/configs/templates/K2P.config，勾选项会覆写模板里的同名开关。
+
+on:
+  workflow_dispatch:
+    inputs:
+      proxy:
+        description: '科学上网组件'
+        type: choice
+        required: true
+        default: 'SS + Trojan + SmartDNS'
+        options:
+          - 'none'
+          - 'SS'
+          - 'SS + Trojan'
+          - 'SS + Trojan + SmartDNS'
+      add_ssh:
+        description: 'SSH 登录（dropbear + sftp）'
+        type: boolean
+        default: true
+      add_ttyd:
+        description: '网页终端 ttyd'
+        type: boolean
+        default: true
+      add_usb:
+        description: 'USB 存储（ntfs-3g / parted / hdparm）'
+        type: boolean
+        default: true
+      add_smb:
+        description: 'SMB 共享（samba，约 +3MB）'
+        type: boolean
+        default: false
+      add_download:
+        description: '下载中心（aria2 + transmission，约 +3MB）'
+        type: boolean
+        default: false
+      add_vpn:
+        description: 'OpenVPN + WireGuard'
+        type: boolean
+        default: false
+      add_ipv6:
+        description: 'IPv6（含 NAPT66）'
+        type: boolean
+        default: true
+      suffix:
+        description: '产物后缀，如 -pro / -Mini（可留空；填 -rel 会立刻发布到 Releases）'
+        type: string
+        default: ''
+      extra_config:
+        description: '额外 CONFIG 行，一行一个（覆盖模板里的同名键，可留空）'
+        type: string
+        default: ''
+  schedule:
+    - cron: '0 23 * * 5'   # 北京时间每周六 07:00
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  TOOLCHAIN_DIR: toolchain-mipsel/toolchain-3.4.x
+  TEMPLATE: K2P
+  SCHED: ${{ github.event_name == 'schedule' }}
+
+jobs:
+  build:
+    name: build-K2P
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            unzip libtool-bin curl cmake gperf gawk flex bison nano xxd fakeroot kmod \
+            cpio git python3-docutils gettext automake autopoint texinfo build-essential \
+            help2man pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev \
+            libncurses5-dev libltdl-dev wget libc-dev-bin bc
+
+      - name: 缓存工具链
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TOOLCHAIN_DIR }}
+          key: padavan-toolchain-v1.1-mipsel-uclibc
+
+      - name: 准备工具链
+        run: |
+          cd toolchain-mipsel
+          sh dl_toolchain.sh
+          ls toolchain-3.4.x/bin | head -3
+
+      - name: 按勾选写入软件开关
+        env:
+          PROXY: ${{ inputs.proxy }}
+          SSH: ${{ inputs.add_ssh }}
+          TTYD: ${{ inputs.add_ttyd }}
+          USB: ${{ inputs.add_usb }}
+          SMB: ${{ inputs.add_smb }}
+          DL: ${{ inputs.add_download }}
+          VPN: ${{ inputs.add_vpn }}
+          IPV6: ${{ inputs.add_ipv6 }}
+          EXTRA: ${{ inputs.extra_config }}
+          TPL: ${{ env.TEMPLATE }}
+        run: |
+          python3 - <<'PY'
+          import os
+
+          sched = str(os.environ.get("SCHED", "")).strip().lower() == "true"
+
+          def b(name, default=False):
+              v = str(os.environ.get(name, "")).strip().lower()
+              if v == "":
+                  return default
+              return v in ("true", "1", "yes", "y")
+
+          proxy = os.environ.get("PROXY") or ("SS + Trojan + SmartDNS" if sched else "none")
+          want_ss = proxy != "none"
+          want_trojan = "Trojan" in proxy
+          want_smartdns = "SmartDNS" in proxy
+          ssh = b("SSH", sched); ttyd = b("TTYD", sched); usb = b("USB", sched); smb = b("SMB", False)
+          dl = b("DL", False); vpn = b("VPN", False); ipv6 = b("IPV6", sched)
+
+          yn = lambda v: "y" if v else "n"
+          sets = {
+              # 代理栈
+              "CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS":     yn(want_ss),
+              "CONFIG_FIRMWARE_INCLUDE_TROJAN":          yn(want_trojan),
+              "CONFIG_FIRMWARE_INCLUDE_SMARTDNS":        yn(want_smartdns),
+              "CONFIG_FIRMWARE_INCLUDE_DNSFORWARDER":    yn(want_smartdns),
+              "CONFIG_FIRMWARE_INCLUDE_IPSET":           yn(want_ss or want_trojan),
+              "CONFIG_FIRMWARE_INCLUDE_SSSERVER":        "n",
+              "CONFIG_FIRMWARE_INCLUDE_WING":            "n",
+              "CONFIG_FIRMWARE_INCLUDE_xTUN":            "n",
+              "CONFIG_FIRMWARE_INCLUDE_REDSOCKS":        "n",
+              "CONFIG_FIRMWARE_INCLUDE_3PROXY":          "n",
+              "CONFIG_FIRMWARE_INCLUDE_SSWAN":           "n",
+              # 远程管理
+              "CONFIG_FIRMWARE_INCLUDE_DROPBEAR":        yn(ssh),
+              "CONFIG_FIRMWARE_INCLUDE_SFTP":            yn(ssh),
+              "CONFIG_FIRMWARE_INCLUDE_OPENSSH":         "n",
+              "CONFIG_FIRMWARE_INCLUDE_TTYD":            yn(ttyd),
+              # USB / 存储
+              "CONFIG_FIRMWARE_ENABLE_USB":              yn(usb),
+              "CONFIG_FIRMWARE_INCLUDE_NTFS_3G":         yn(usb),
+              "CONFIG_FIRMWARE_INCLUDE_PARTED":          yn(usb),
+              "CONFIG_FIRMWARE_INCLUDE_HDPARM":          yn(usb),
+              # 共享 / 下载
+              "CONFIG_FIRMWARE_INCLUDE_SMBD":            yn(smb),
+              "CONFIG_FIRMWARE_INCLUDE_SMBD36":          "n",
+              "CONFIG_FIRMWARE_INCLUDE_WINS":            yn(smb),
+              "CONFIG_FIRMWARE_INCLUDE_SMBD_SYSLOG":     "n",
+              "CONFIG_FIRMWARE_INCLUDE_FTPD":            yn(smb),
+              "CONFIG_FIRMWARE_INCLUDE_ARIA":            yn(dl),
+              "CONFIG_FIRMWARE_INCLUDE_ARIA_WEB_CONTROL": yn(dl),
+              "CONFIG_FIRMWARE_INCLUDE_TRANSMISSION":     yn(dl),
+              "CONFIG_FIRMWARE_INCLUDE_TRANSMISSION_WEB_CONTROL": yn(dl),
+              "CONFIG_FIRMWARE_INCLUDE_MINIDLNA":        "n",
+              "CONFIG_FIRMWARE_INCLUDE_FIREFLY":         "n",
+              "CONFIG_FIRMWARE_INCLUDE_FFMPEG_NEW":      yn(dl),
+              # VPN / IPv6
+              "CONFIG_FIRMWARE_INCLUDE_OPENVPN":         yn(vpn),
+              "CONFIG_FIRMWARE_INCLUDE_WIREGUARD":       yn(vpn),
+              "CONFIG_FIRMWARE_ENABLE_IPV6":             yn(ipv6),
+              "CONFIG_FIRMWARE_INCLUDE_NAPT66":          yn(ipv6),
+              # 杂项一律关掉
+              "CONFIG_FIRMWARE_INCLUDE_UVC":             "n",
+              "CONFIG_FIRMWARE_INCLUDE_AUDIO":           "n",
+              "CONFIG_FIRMWARE_INCLUDE_LPRD":            "n",
+              "CONFIG_FIRMWARE_INCLUDE_U2EC":            "n",
+              "CONFIG_FIRMWARE_INCLUDE_NFSD":            "n",
+              "CONFIG_FIRMWARE_INCLUDE_NFSC":            "n",
+              "CONFIG_FIRMWARE_INCLUDE_VLMCSD":          "n",
+              "CONFIG_FIRMWARE_INCLUDE_RTL_SDR":         "n",
+              "CONFIG_FIRMWARE_INCLUDE_DUMP1090":        "n",
+              "CONFIG_FIRMWARE_INCLUDE_SCUTCLIENT":      "n",
+              "CONFIG_FIRMWARE_INCLUDE_GDUT_DRCOM":      "n",
+              "CONFIG_FIRMWARE_INCLUDE_DOGCOM":          "n",
+              "CONFIG_FIRMWARE_INCLUDE_MINIEAP":         "n",
+              "CONFIG_FIRMWARE_INCLUDE_NJIT_CLIENT":     "n",
+              "CONFIG_FIRMWARE_INCLUDE_MENTOHUST":       "n",
+          }
+
+          tpl = "trunk/configs/templates/%s.config" % os.environ["TPL"]
+          lines = open(tpl).read().splitlines()
+          out, seen = [], set()
+          for line in lines:
+              key = line.split("=", 1)[0].strip()
+              if key in sets:
+                  out.append("%s=%s" % (key, sets[key]))
+                  seen.add(key)
+              else:
+                  out.append(line)
+          for key in sorted(set(sets) - seen):
+              out.append("%s=%s" % (key, sets[key]))
+
+          extra = [l.strip() for l in os.environ.get("EXTRA", "").splitlines()]
+          extra = [l for l in extra if l.startswith("CONFIG_") and "=" in l]
+          for item in extra:
+              key = item.split("=", 1)[0]
+              for i, line in enumerate(out):
+                  if line.split("=", 1)[0] == key:
+                      out[i] = item
+                      break
+              else:
+                  out.append(item)
+
+          open(tpl, "w").write("\n".join(out) + "\n")
+          print("模板 %s 生效开关：" % tpl)
+          print("\n".join(l for l in out if l.startswith("CONFIG_") and l.endswith("=y")))
+          PY
+
+      - name: 编译
+        env:
+          TPL: ${{ env.TEMPLATE }}
+        run: |
+          set -o pipefail
+          cd trunk
+          fakeroot ./build_firmware_modify "$TPL" 2>&1 | tee "../build-K2P.log" || {
+            if grep -qi "zlib missing\|cannot find -lz" ../build-K2P.log; then
+              echo "::warning::libz 没进 stage，补装后重跑"
+              make -C libs/libz install DESTDIR="" || true
+              fakeroot ./build_firmware_modify "$TPL" 2>&1 | tee -a ../build-K2P.log
+            else
+              exit 1
+            fi
+          }
+
+      - name: 体积复核并收集产物
+        env:
+          SUFFIX: ${{ inputs.suffix }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, sys
+
+          files = glob.glob("trunk/images/*.trx")
+          if not files:
+              sys.exit("没有生成 .trx，编译失败")
+          src = files[0]
+          size = os.path.getsize(src)
+
+          # K2P: 16MB flash - 320KB(u-boot/参数) - 存储分区 - 64
+          flash, store = 16 * 1024 * 1024, 0x80000
+          kcfg = glob.glob("trunk/configs/boards/K2P/kernel-3.4.x.config")
+          if kcfg:
+              k = open(kcfg[0]).read()
+              s = re.search(r"^CONFIG_MTD_STORE_PART_SIZ=(0x[0-9a-fA-F]+)", k, re.M)
+              f = re.search(r"^CONFIG_RT2880_FLASH_(\d+)M=y", k, re.M)
+              if s:
+                  store = int(s.group(1), 16)
+              if f:
+                  flash = int(f.group(1)) * 1024 * 1024
+          limit = flash - 320 * 1024 - store - 64
+
+          print("固件 %s   %d B = %.2f MiB" % (src, size, size / 1048576))
+          print("K2P flash 可用上限 %d B = %.2f MiB，余量 %d B = %.2f MiB"
+                % (limit, limit / 1048576, limit - size, (limit - size) / 1048576))
+          if size > limit:
+              sys.exit("超限，刷不进去，请取消勾选几个软件重跑")
+
+          os.makedirs("out", exist_ok=True)
+          suffix = os.environ.get("SUFFIX", "")
+          dst = "out/K2P%s.trx" % suffix
+          os.rename(src, dst)
+          open("out/K2P%s.config" % suffix, "w").write(
+              open("trunk/configs/templates/K2P.config").read())
+          print("输出:", dst)
+          PY
+          sha256sum out/* | tee out/sha256.txt
+          ls -l out
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: padavan-K2P${{ inputs.suffix }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: 发布到 Releases（定时任务 / suffix=-rel）
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suffix == '-rel')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="auto-k2p-$(TZ=Asia/Shanghai date +%Y%m%d)"
+          TITLE="K2P 自动编译 $(TZ=Asia/Shanghai date +%Y-%m-%d)（SS+Trojan+SmartDNS）"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" out/* -R "$GITHUB_REPOSITORY" --title "$TITLE" --notes "每周六 07:00（北京时间）定时自动编译。内置 SS + Trojan + SmartDNS + SSH + ttyd + USB + IPv6。"
+          fi
+
+      - name: 上传编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-K2P
+          path: build-K2P.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 发布到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
